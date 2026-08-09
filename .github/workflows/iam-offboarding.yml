@@ -1,0 +1,78 @@
+﻿name: Verdant Pay IAM Offboarding
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_upn:
+        description: "UPN of the user to offboard"
+        required: true
+        type: string
+
+      group_name:
+        description: "Microsoft Entra group"
+        required: true
+        type: string
+
+      scope:
+        description: "Azure RBAC scope"
+        required: true
+        type: string
+
+      evidence_name:
+        description: "Evidence file prefix"
+        required: true
+        default: "github-offboarding"
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  offboard-user:
+    name: Offboard Azure User
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify Azure authentication
+        shell: bash
+        run: |
+          az account show \
+            --query "{Subscription:id,Tenant:tenantId}" \
+            -o table
+
+      - name: Verify Azure CLI
+        shell: bash
+        run: |
+          az version
+
+      - name: Run IAM offboarding
+        shell: pwsh
+        run: |
+          ./scripts/offboard-user.ps1 `
+            -UserUpn "${{ inputs.user_upn }}" `
+            -GroupName "${{ inputs.group_name }}" `
+            -Scope "${{ inputs.scope }}" `
+            -EvidenceName "${{ inputs.evidence_name }}"
+
+      - name: Display offboarding result
+        shell: pwsh
+        run: |
+          Get-Content "./evidence/${{ inputs.evidence_name }}-result.md"
+
+      - name: Upload IAM evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.evidence_name }}-evidence
+          path: evidence/
+          if-no-files-found: error
