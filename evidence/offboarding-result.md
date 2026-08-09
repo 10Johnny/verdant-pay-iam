@@ -8,9 +8,9 @@
 
 \- User: Web Intern
 
-\- UPN: web-intern@onuife11gmail.onmicrosoft.com
+\- UPN: web-intern@example.com
 
-\- Object ID: 933a54e0-eb1b-4f57-9bee-5eb804265e2c
+\- Object ID: <REDACTED-USER-OBJECT-ID>
 
 \- Previous Group: WebAdmins
 
@@ -111,4 +111,3 @@ OFFBOARDING VERIFIED
 
 
 The BEFORE and AFTER evidence demonstrates that the intended group membership was removed while unrelated access remained unchanged.
-
