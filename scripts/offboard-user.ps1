@@ -1,3 +1,5 @@
+
+[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [string]$UserUpn,
@@ -8,198 +10,284 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Scope,
 
-    [string]$EvidenceName = "offboarding"
+    [string]$EvidenceName = "offboarding",
+
+    # Explicit permission to perform the removal.
+    [switch]$Apply
 )
 
 $ErrorActionPreference = "Stop"
 
-$EvidenceDir = Join-Path $PSScriptRoot "..\evidence"
-$EvidenceDir = (Resolve-Path $EvidenceDir).Path
+# --------------------------------------------------
+# 1. Import required modules
+# --------------------------------------------------
 
-$BeforeGroupFile = Join-Path $EvidenceDir "$EvidenceName-groups-before.txt"
-$AfterGroupFile  = Join-Path $EvidenceDir "$EvidenceName-groups-after.txt"
-$BeforeRbacFile  = Join-Path $EvidenceDir "$EvidenceName-rbac-before.txt"
-$AfterRbacFile   = Join-Path $EvidenceDir "$EvidenceName-rbac-after.txt"
+$CoreModule = Join-Path $PSScriptRoot "Offboarding.Core.psm1"
+$WorkflowModule = Join-Path $PSScriptRoot "Offboarding.Workflow.psm1"
+
+foreach ($ModulePath in @($CoreModule, $WorkflowModule)) {
+    if (-not (Test-Path -LiteralPath $ModulePath -PathType Leaf)) {
+        throw "Required module not found: $ModulePath"
+    }
+}
+
+# Import workflow first. It imports the core module internally.
+Import-Module $WorkflowModule -Force -ErrorAction Stop
+
+# Import core into the main script's scope afterwards.
+Import-Module $CoreModule -Force -ErrorAction Stop
+
+# Resolve the Azure CLI wrapper.
+$AzCommand = Get-Command Invoke-AzCli -ErrorAction Stop
+
+# The workflow calls this wrapper for every Azure CLI operation.
+$AzInvoker = {
+    param([string[]]$Arguments)
+
+    & $AzCommand -Arguments $Arguments
+}
+
+# --------------------------------------------------
+# 2. Validate evidence name and prepare evidence paths
+# --------------------------------------------------
+
+if ($EvidenceName -notmatch '^[a-zA-Z0-9_-]+$') {
+    throw "EvidenceName may contain only letters, numbers, hyphens and underscores."
+}
+
+$EvidenceDir = Join-Path (Split-Path -Parent $PSScriptRoot) "evidence"
+
+if (-not (Test-Path -LiteralPath $EvidenceDir)) {
+    New-Item -ItemType Directory -Path $EvidenceDir -Force |
+        Out-Null
+}
+
+$BeforeGroupFile = Join-Path $EvidenceDir "$EvidenceName-groups-before.json"
+$AfterGroupFile  = Join-Path $EvidenceDir "$EvidenceName-groups-after.json"
+$BeforeRbacFile  = Join-Path $EvidenceDir "$EvidenceName-rbac-before.json"
+$AfterRbacFile   = Join-Path $EvidenceDir "$EvidenceName-rbac-after.json"
 $ResultFile      = Join-Path $EvidenceDir "$EvidenceName-result.md"
+
+$EvidenceFiles = @(
+    $BeforeGroupFile
+    $AfterGroupFile
+    $BeforeRbacFile
+    $AfterRbacFile
+    $ResultFile
+)
+
+foreach ($File in $EvidenceFiles) {
+    if (Test-Path -LiteralPath $File) {
+        throw "Evidence file already exists: $File. Use a new EvidenceName."
+    }
+}
+
+# --------------------------------------------------
+# 3. Display execution information
+# --------------------------------------------------
 
 Write-Host "========================================"
 Write-Host " Verdant Pay IAM - User Offboarding"
 Write-Host "========================================"
+
+Write-Host "User: $UserUpn"
+Write-Host "Group: $GroupName"
+Write-Host "Scope: $Scope"
+Write-Host "Apply supplied: $([bool]$Apply)"
 Write-Host ""
 
-Write-Host "[1/7] Resolving user..." -ForegroundColor Cyan
-
-$UserId = az ad user show `
-    --id $UserUpn `
-    --query id `
-    -o tsv
-
-if (-not $UserId) {
-    throw "User not found: $UserUpn"
-}
-
-Write-Host "User ID: $UserId" -ForegroundColor Green
-
-Write-Host ""
-Write-Host "[2/7] Resolving group..." -ForegroundColor Cyan
-
-$GroupId = az ad group show `
-    --group $GroupName `
-    --query id `
-    -o tsv
-
-if (-not $GroupId) {
-    throw "Group not found: $GroupName"
-}
-
-Write-Host "Group ID: $GroupId" -ForegroundColor Green
-
-Write-Host ""
-Write-Host "[3/7] Capturing BEFORE evidence..." -ForegroundColor Cyan
-
-"=== $GroupName BEFORE ===" |
-    Out-File $BeforeGroupFile
-
-az ad group member list `
-    --group $GroupId `
-    --query "[].{Name:displayName,UPN:userPrincipalName,ID:id}" `
-    -o table |
-    Out-File $BeforeGroupFile -Append
-
-"`n=== RBAC BEFORE ===" |
-    Out-File $BeforeRbacFile
-
-az role assignment list `
-    --scope $Scope `
-    --assignee $GroupId `
-    -o table |
-    Out-File $BeforeRbacFile -Append
-
-$MembersBefore = az ad group member list `
-    --group $GroupId `
-    --query "[].id" `
-    -o tsv
-
-$IsMemberBefore = $MembersBefore -contains $UserId
-
-Write-Host "Membership before: $IsMemberBefore" -ForegroundColor Yellow
-
-if ($IsMemberBefore) {
-
-    Write-Host ""
-    Write-Host "[4/7] Removing user from group..." -ForegroundColor Cyan
-
-    az ad group member remove `
-        --group $GroupId `
-        --member-id $UserId
-
-    Write-Host "User removed from $GroupName." -ForegroundColor Green
-
+if (-not $Apply) {
+    Write-Host "SAFE MODE: No removal will be authorized." -ForegroundColor Yellow
 }
 else {
-
-    Write-Host ""
-    Write-Host "[4/7] User is already not a member of the group." -ForegroundColor Yellow
-
+    Write-Warning "APPLY MODE: A group membership removal may be attempted."
 }
 
-Write-Host ""
-Write-Host "[5/7] Capturing AFTER evidence..." -ForegroundColor Cyan
+# --------------------------------------------------
+# 4. Execute the reusable workflow
+# --------------------------------------------------
 
-"=== $GroupName AFTER ===" |
-    Out-File $AfterGroupFile
+$Result = Invoke-OffboardingWorkflow `
+    -UserUpn $UserUpn `
+    -GroupName $GroupName `
+    -Scope $Scope `
+    -Apply:$Apply `
+    -AzCliInvoker $AzInvoker
 
-az ad group member list `
-    --group $GroupId `
-    --query "[].{Name:displayName,UPN:userPrincipalName,ID:id}" `
-    -o table |
-    Out-File $AfterGroupFile -Append
+# --------------------------------------------------
+# 5. Extract structured evidence
+# --------------------------------------------------
 
-"`n=== RBAC AFTER ===" |
-    Out-File $AfterRbacFile
+$Timestamp = $Result.Timestamp
 
-az role assignment list `
-    --scope $Scope `
-    --assignee $GroupId `
-    -o table |
-    Out-File $AfterRbacFile -Append
-
-$MembersAfter = az ad group member list `
-    --group $GroupId `
-    --query "[].id" `
-    -o tsv
-
-$IsMemberAfter = $MembersAfter -contains $UserId
-
-Write-Host ""
-Write-Host "[6/7] Verifying offboarding..." -ForegroundColor Cyan
-
-$RbacAfter = az role assignment list `
-    --scope $Scope `
-    --assignee $GroupId `
-    --query "[].{Principal:principalName,Role:roleDefinitionName,Scope:scope}" `
-    -o json |
-    ConvertFrom-Json
-
-$RbacExists = $null -ne $RbacAfter -and $RbacAfter.Count -gt 0
-
-Write-Host "Membership after: $IsMemberAfter" -ForegroundColor Yellow
-Write-Host "Group RBAC exists: $RbacExists" -ForegroundColor Yellow
-
-if ($IsMemberAfter) {
-    throw "OFFBOARDING FAILED: User is still a member of $GroupName."
+if ([string]::IsNullOrWhiteSpace([string]$Timestamp)) {
+    $Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 }
 
-if (-not $RbacExists) {
-    throw "VERIFICATION FAILED: Group RBAC assignment is missing."
+$MemberIdsBefore = @($Result.MemberIdsBefore)
+$MemberIdsAfter  = @($Result.MemberIdsAfter)
+
+$RbacBefore = @($Result.RbacBefore)
+$RbacAfter  = @($Result.RbacAfter)
+
+
+# --------------------------------------------------
+# 6. Write membership snapshots
+# --------------------------------------------------
+
+ConvertTo-Json -InputObject @($MemberIdsBefore) -Depth 10 |
+    Out-File $BeforeGroupFile -Encoding utf8
+
+ConvertTo-Json -InputObject @($MemberIdsAfter) -Depth 10 |
+    Out-File $AfterGroupFile -Encoding utf8
+
+# --------------------------------------------------
+# 7. Write RBAC snapshots
+# --------------------------------------------------
+
+ConvertTo-Json -InputObject @($RbacBefore) -Depth 10 |
+    Out-File $BeforeRbacFile -Encoding utf8
+
+ConvertTo-Json -InputObject @($RbacAfter) -Depth 10 |
+    Out-File $AfterRbacFile -Encoding utf8
+
+# --------------------------------------------------
+# 8. Prepare report values
+# --------------------------------------------------
+
+if ($null -eq $Result.IsMemberAfter) {
+    $MembershipAfterText = "Not verified"
+}
+else {
+    $MembershipAfterText = [string]$Result.IsMemberAfter
 }
 
-Write-Host ""
-Write-Host "[7/7] Writing result report..." -ForegroundColor Cyan
+if ($null -eq $Result.RbacPreserved) {
+    $RbacPreservedText = "Not evaluated"
+}
+else {
+    $RbacPreservedText = [string]$Result.RbacPreserved
+}
 
-$Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+$RbacVerifiedText = [string]$Result.RbacVerified
 
-@"
+if ([string]::IsNullOrWhiteSpace([string]$Result.FailureReason)) {
+    $FailureReasonText = "None reported"
+}
+else {
+    $FailureReasonText = $Result.FailureReason
+}
+
+if ([string]::IsNullOrWhiteSpace([string]$Result.WarningMessage)) {
+    $WarningText = "None"
+}
+else {
+    $WarningText = $Result.WarningMessage
+}
+
+if ([string]::IsNullOrWhiteSpace([string]$Result.RemovalCommandError)) {
+    $RemovalErrorText = "None"
+}
+else {
+    $RemovalErrorText = $Result.RemovalCommandError
+}
+
+# --------------------------------------------------
+# 9. Generate final Markdown evidence report
+# --------------------------------------------------
+
+$Report = @"
 # Verdant Pay IAM Offboarding Evidence
 
-## Offboarded User
+## 1. Target Information
 
-- UPN: $UserUpn
-- Object ID: $UserId
-- Previous Group: $GroupName
-- Scope: $Scope
+- User UPN: $($Result.UserUpn)
+- User Object ID: $($Result.UserId)
+- Group: $($Result.GroupName)
+- Group Object ID: $($Result.GroupId)
+- Azure scope: $($Result.Scope)
 
-## Offboarding Action
+## 2. Execution Details
 
-The user was removed from the Microsoft Entra security group.
+- Execution timestamp: $Timestamp
+- Apply switch supplied: $($Result.ApplySupplied)
+- Action taken: $($Result.ActionTaken)
+- Final status: **$($Result.Status)**
 
-The group-based Azure RBAC assignment was preserved.
+## 3. Membership Verification
 
-## Verification
+- Membership before: $($Result.IsMemberBefore)
+- Membership after: $MembershipAfterText
+- Members before snapshot: $([System.IO.Path]::GetFileName($BeforeGroupFile))
+- Members after snapshot: $([System.IO.Path]::GetFileName($AfterGroupFile))
 
-- User was a group member before: $IsMemberBefore
-- User is a group member after: $IsMemberAfter
-- Group RBAC assignment remains: $RbacExists
+## 4. RBAC Verification
 
-## Result
+- Original assignment count: $($Result.RbacBeforeCount)
+- Final assignment count: $($Result.RbacAfterCount)
+- RBAC verification performed: $RbacVerifiedText
+- Original assignments preserved: $RbacPreservedText
+- RBAC before snapshot: $([System.IO.Path]::GetFileName($BeforeRbacFile))
+- RBAC after snapshot: $([System.IO.Path]::GetFileName($AfterRbacFile))
 
-OFFBOARDING VERIFIED
+## 5. Errors and Warnings
 
-The user no longer has access through the specified project group while the group's existing RBAC assignment remains intact.
+- Removal command error: $RemovalErrorText
+- Warning: $WarningText
+- Failure reason: $FailureReasonText
 
-## Timestamp
+## 6. Scope and Limitations
 
-$Timestamp
-"@ | Out-File $ResultFile
+This verification covers membership in the specified Microsoft Entra ID group and the specified group's Azure RBAC assignments at the supplied scope.
+
+It does not establish that all other possible access paths have been removed. Other groups, direct role assignments, application permissions, credentials, and external access mechanisms are outside this workflow's verification scope.
+
+A successful result confirms only the postconditions explicitly checked by this workflow.
+
+## 7. Evidence Files
+
+- Membership before: $BeforeGroupFile
+- Membership after: $AfterGroupFile
+- RBAC before: $BeforeRbacFile
+- RBAC after: $AfterRbacFile
+- Result report: $ResultFile
+
+## 8. Final Result
+
+**$($Result.Status)**
+
+Generated: $Timestamp
+"@
+
+$Report |
+    Out-File $ResultFile -Encoding utf8
+
+# --------------------------------------------------
+# 10. Display final result
+# --------------------------------------------------
 
 Write-Host ""
 Write-Host "========================================"
-Write-Host " OFFBOARDING VERIFIED"
+Write-Host " OFFBOARDING RESULT: $($Result.Status)"
 Write-Host "========================================"
+
+Write-Host "Membership before: $($Result.IsMemberBefore)"
+Write-Host "Membership after: $MembershipAfterText"
+Write-Host "RBAC verified: $RbacVerifiedText"
+Write-Host "RBAC preserved: $RbacPreservedText"
+
 Write-Host ""
-Write-Host "Evidence files created:" -ForegroundColor Green
-Write-Host "  $BeforeGroupFile"
-Write-Host "  $AfterGroupFile"
-Write-Host "  $BeforeRbacFile"
-Write-Host "  $AfterRbacFile"
-Write-Host "  $ResultFile"
+Write-Host "Evidence generated:" -ForegroundColor Green
+Write-Host $BeforeGroupFile
+Write-Host $AfterGroupFile
+Write-Host $BeforeRbacFile
+Write-Host $AfterRbacFile
+Write-Host $ResultFile
+
+if ($Result.Status -eq "PREFLIGHT_ONLY") {
+    Write-Warning "Preflight completed. No membership removal was performed."
+}
+
+if ($Result.Status -eq "FAILED" -or $Result.Status -eq "INDETERMINATE") {
+    throw "Offboarding did not achieve verified success. Status: $($Result.Status)"
+}
