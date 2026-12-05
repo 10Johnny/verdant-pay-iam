@@ -1,4 +1,4 @@
-﻿name: Verdant Pay IAM Offboarding
+﻿
 
 on:
   workflow_dispatch:
@@ -23,6 +23,12 @@ on:
         required: true
         default: "github-offboarding"
         type: string
+
+      apply_changes:
+        description: "Approve actual group membership removal"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   id-token: write
@@ -58,21 +64,41 @@ jobs:
 
       - name: Run IAM offboarding
         shell: pwsh
+        env:
+          USER_UPN: ${{ inputs.user_upn }}
+          GROUP_NAME: ${{ inputs.group_name }}
+          AZURE_SCOPE: ${{ inputs.scope }}
+          EVIDENCE_NAME: ${{ inputs.evidence_name }}
+          APPLY_CHANGES: ${{ inputs.apply_changes }}
         run: |
-          ./scripts/offboard-user.ps1 `
-            -UserUpn "${{ inputs.user_upn }}" `
-            -GroupName "${{ inputs.group_name }}" `
-            -Scope "${{ inputs.scope }}" `
-            -EvidenceName "${{ inputs.evidence_name }}"
+          $arguments = @{
+            UserUpn     = $env:USER_UPN
+            GroupName   = $env:GROUP_NAME
+            Scope       = $env:AZURE_SCOPE
+            EvidenceName = $env:EVIDENCE_NAME
+          }
+
+          if ($env:APPLY_CHANGES -eq "true") {
+            $arguments.Apply = $true
+            Write-Host "Execution mode: APPLY"
+          }
+          else {
+            Write-Host "Execution mode: PREFLIGHT ONLY"
+          }
+
+          & ./scripts/offboard-user.ps1 @arguments
 
       - name: Display offboarding result
         shell: pwsh
+        env:
+          EVIDENCE_NAME: ${{ inputs.evidence_name }}
         run: |
-          Get-Content "./evidence/${{ inputs.evidence_name }}-result.md"
+          $report = Join-Path "./evidence" "$($env:EVIDENCE_NAME)-result.md"
+          Get-Content $report
 
       - name: Upload IAM evidence
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.evidence_name }}-evidence
-          path: evidence/
+          path: evidence/${{ inputs.evidence_name }}-*
           if-no-files-found: error

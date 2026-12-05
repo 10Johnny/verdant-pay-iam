@@ -19,391 +19,275 @@ param(
 $ErrorActionPreference = "Stop"
 
 # --------------------------------------------------
-# 1. Paths and evidence preparation
+# 1. Import required modules
 # --------------------------------------------------
+
+$CoreModule = Join-Path $PSScriptRoot "Offboarding.Core.psm1"
+$WorkflowModule = Join-Path $PSScriptRoot "Offboarding.Workflow.psm1"
+
+foreach ($ModulePath in @($CoreModule, $WorkflowModule)) {
+    if (-not (Test-Path -LiteralPath $ModulePath -PathType Leaf)) {
+        throw "Required module not found: $ModulePath"
+    }
+}
+
+# Import workflow first. It imports the core module internally.
+Import-Module $WorkflowModule -Force -ErrorAction Stop
+
+# Import core into the main script's scope afterwards.
+Import-Module $CoreModule -Force -ErrorAction Stop
+
+# Resolve the Azure CLI wrapper.
+$AzCommand = Get-Command Invoke-AzCli -ErrorAction Stop
+
+# The workflow calls this wrapper for every Azure CLI operation.
+$AzInvoker = {
+    param([string[]]$Arguments)
+
+    & $AzCommand -Arguments $Arguments
+}
+
+# --------------------------------------------------
+# 2. Validate evidence name and prepare evidence paths
+# --------------------------------------------------
+
+if ($EvidenceName -notmatch '^[a-zA-Z0-9_-]+$') {
+    throw "EvidenceName may contain only letters, numbers, hyphens and underscores."
+}
 
 $EvidenceDir = Join-Path (Split-Path -Parent $PSScriptRoot) "evidence"
 
-if (-not (Test-Path $EvidenceDir)) {
-    New-Item -ItemType Directory -Path $EvidenceDir -Force | Out-Null
+if (-not (Test-Path -LiteralPath $EvidenceDir)) {
+    New-Item -ItemType Directory -Path $EvidenceDir -Force |
+        Out-Null
 }
 
-$BeforeGroupFile = Join-Path $EvidenceDir "$EvidenceName-groups-before.txt"
-$AfterGroupFile  = Join-Path $EvidenceDir "$EvidenceName-groups-after.txt"
+$BeforeGroupFile = Join-Path $EvidenceDir "$EvidenceName-groups-before.json"
+$AfterGroupFile  = Join-Path $EvidenceDir "$EvidenceName-groups-after.json"
 $BeforeRbacFile  = Join-Path $EvidenceDir "$EvidenceName-rbac-before.json"
 $AfterRbacFile   = Join-Path $EvidenceDir "$EvidenceName-rbac-after.json"
 $ResultFile      = Join-Path $EvidenceDir "$EvidenceName-result.md"
 
 $EvidenceFiles = @(
-    $BeforeGroupFile,
-    $AfterGroupFile,
-    $BeforeRbacFile,
-    $AfterRbacFile,
+    $BeforeGroupFile
+    $AfterGroupFile
+    $BeforeRbacFile
+    $AfterRbacFile
     $ResultFile
 )
 
 foreach ($File in $EvidenceFiles) {
-    if (Test-Path $File) {
+    if (Test-Path -LiteralPath $File) {
         throw "Evidence file already exists: $File. Use a new EvidenceName."
     }
 }
 
 # --------------------------------------------------
-# 2. Reusable Azure CLI execution function
+# 3. Display execution information
 # --------------------------------------------------
-
-function Invoke-AzCli {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)]
-        [string[]]$Arguments
-    )
-
-    if (-not (Get-Command az -CommandType Application -ErrorAction SilentlyContinue)) {
-        throw "Azure CLI is not installed or cannot be found in PATH."
-    }
-
-    $Output = @(& az @Arguments 2>&1)
-    $ExitCode = $LASTEXITCODE
-
-    $OutputText = ($Output | ForEach-Object {
-        $_.ToString()
-    }) -join [Environment]::NewLine
-
-    if ($ExitCode -ne 0) {
-        throw @"
-Azure CLI command failed.
-Command: az $($Arguments -join ' ')
-Exit code: $ExitCode
-Output:
-$OutputText
-"@
-    }
-
-    return $OutputText
-}
-
-# --------------------------------------------------
-# 3. Helper functions
-# --------------------------------------------------
-
-function ConvertTo-IdArray {
-    param([string]$Output)
-
-    return @(
-        $Output -split '\r?\n' |
-        ForEach-Object { $_.Trim() } |
-        Where-Object { $_ -ne "" }
-    )
-}
-
-function Get-RbacAssignments {
-    param([string]$Json)
-
-    $Parsed = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
-
-    return @($Parsed)
-}
-
-function Get-RbacKeys {
-    param([object[]]$Assignments)
-
-    return @(
-        $Assignments | ForEach-Object {
-            "$($_.PrincipalId)|$($_.RoleId)|$($_.Scope)"
-        } | Sort-Object
-    )
-}
-
-# --------------------------------------------------
-# 4. Initialize execution state
-# --------------------------------------------------
-
-$Status = "INDETERMINATE"
-$FailureReason = ""
-$ActionTaken = "No removal attempted"
-$UserId = ""
-$GroupId = ""
-$IsMemberBefore = $null
-$IsMemberAfter = $null
-$RbacPreserved = $false
-
-$RbacBefore = @()
-$RbacAfter = @()
 
 Write-Host "========================================"
 Write-Host " Verdant Pay IAM - User Offboarding"
 Write-Host "========================================"
 
-try {
+Write-Host "User: $UserUpn"
+Write-Host "Group: $GroupName"
+Write-Host "Scope: $Scope"
+Write-Host "Apply supplied: $([bool]$Apply)"
+Write-Host ""
 
-    # ----------------------------------------------
-    # 5. Preflight: resolve user and group
-    # ----------------------------------------------
-
-    Write-Host "[1/6] Resolving user..." -ForegroundColor Cyan
-
-    $UserId = Invoke-AzCli -Arguments @(
-        "ad", "user", "show",
-        "--id", $UserUpn,
-        "--query", "id",
-        "-o", "tsv"
-    )
-
-    if ([string]::IsNullOrWhiteSpace($UserId)) {
-        throw "User lookup returned no object ID: $UserUpn"
-    }
-
-    $UserId = $UserId.Trim()
-
-    Write-Host "User resolved successfully." -ForegroundColor Green
-
-    Write-Host "[2/6] Resolving group..." -ForegroundColor Cyan
-
-    $GroupId = Invoke-AzCli -Arguments @(
-        "ad", "group", "show",
-        "--group", $GroupName,
-        "--query", "id",
-        "-o", "tsv"
-    )
-
-    if ([string]::IsNullOrWhiteSpace($GroupId)) {
-        throw "Group lookup returned no object ID: $GroupName"
-    }
-
-    $GroupId = $GroupId.Trim()
-
-    Write-Host "Group resolved successfully." -ForegroundColor Green
-
-    # ----------------------------------------------
-    # 6. Capture BEFORE state
-    # ----------------------------------------------
-
-    Write-Host "[3/6] Capturing BEFORE state..." -ForegroundColor Cyan
-
-    $MembersBeforeOutput = Invoke-AzCli -Arguments @(
-        "ad", "group", "member", "list",
-        "--group", $GroupId,
-        "--query", "[].id",
-        "-o", "tsv"
-    )
-
-    $MemberIdsBefore = ConvertTo-IdArray $MembersBeforeOutput
-    $IsMemberBefore = $MemberIdsBefore -contains $UserId
-
-    $BeforeMembersTable = Invoke-AzCli -Arguments @(
-        "ad", "group", "member", "list",
-        "--group", $GroupId,
-        "--query", "[].{Name:displayName,UPN:userPrincipalName,ID:id}",
-        "-o", "table"
-    )
-
-    $BeforeMembersTable |
-        Out-File $BeforeGroupFile -Encoding utf8
-
-    $BeforeRbacJson = Invoke-AzCli -Arguments @(
-        "role", "assignment", "list",
-        "--scope", $Scope,
-        "--assignee", $GroupId,
-        "--query", "[].{RoleId:roleDefinitionId,PrincipalId:principalId,Scope:scope}",
-        "-o", "json"
-    )
-
-    $RbacBefore = Get-RbacAssignments $BeforeRbacJson
-
-    $BeforeRbacJson |
-        Out-File $BeforeRbacFile -Encoding utf8
-
-    # Do not remove the user if the expected group RBAC
-    # assignment cannot be established.
-
-    if ($RbacBefore.Count -eq 0) {
-        throw "Preflight failed: no group RBAC assignment was found at the specified scope."
-    }
-
-    Write-Host "Membership before: $IsMemberBefore"
-    Write-Host "Group RBAC assignments found: $($RbacBefore.Count)"
-
-    # ----------------------------------------------
-    # 7. Guarded, idempotent removal
-    # ----------------------------------------------
-
-    Write-Host "[4/6] Evaluating removal..." -ForegroundColor Cyan
-
-    if (-not $IsMemberBefore) {
-
-        Write-Host "User is already absent from the group." -ForegroundColor Yellow
-        $ActionTaken = "User was already absent; no removal was necessary."
-
-    }
-    elseif (-not $Apply) {
-
-        $Status = "PREFLIGHT_ONLY"
-        $ActionTaken = "Membership confirmed. Removal not performed because -Apply was not supplied."
-
-        Write-Warning "Preflight passed. No changes were made. Supply -Apply to authorize removal."
-
-    }
-    else {
-
-        Write-Host "Removing user from specified group..." -ForegroundColor Cyan
-
-        Invoke-AzCli -Arguments @(
-            "ad", "group", "member", "remove",
-            "--group", $GroupId,
-            "--member-id", $UserId
-        )
-
-        $ActionTaken = "Removal command completed successfully."
-
-    }
-
-    # ----------------------------------------------
-    # 8. Independent postcondition verification
-    # ----------------------------------------------
-
-    if ($Status -ne "PREFLIGHT_ONLY") {
-
-        Write-Host "[5/6] Independently verifying final state..." -ForegroundColor Cyan
-
-        $MembersAfterOutput = Invoke-AzCli -Arguments @(
-            "ad", "group", "member", "list",
-            "--group", $GroupId,
-            "--query", "[].id",
-            "-o", "tsv"
-        )
-
-        $MemberIdsAfter = ConvertTo-IdArray $MembersAfterOutput
-        $IsMemberAfter = $MemberIdsAfter -contains $UserId
-
-        $AfterMembersTable = Invoke-AzCli -Arguments @(
-            "ad", "group", "member", "list",
-            "--group", $GroupId,
-            "--query", "[].{Name:displayName,UPN:userPrincipalName,ID:id}",
-            "-o", "table"
-        )
-
-        $AfterMembersTable |
-            Out-File $AfterGroupFile -Encoding utf8
-
-        # Retrieve RBAC independently after the operation.
-
-        $AfterRbacJson = Invoke-AzCli -Arguments @(
-            "role", "assignment", "list",
-            "--scope", $Scope,
-            "--assignee", $GroupId,
-            "--query", "[].{RoleId:roleDefinitionId,PrincipalId:principalId,Scope:scope}",
-            "-o", "json"
-        )
-
-        $RbacAfter = Get-RbacAssignments $AfterRbacJson
-
-        $AfterRbacJson |
-            Out-File $AfterRbacFile -Encoding utf8
-
-        # Compare the original assignment set with the final set.
-
-        $BeforeRbacKeys = Get-RbacKeys $RbacBefore
-        $AfterRbacKeys = Get-RbacKeys $RbacAfter
-
-        $RbacPreserved = (
-            $BeforeRbacKeys.Count -gt 0 -and
-            $AfterRbacKeys.Count -gt 0 -and
-            (Compare-Object $BeforeRbacKeys $AfterRbacKeys).Count -eq 0
-        )
-
-        Write-Host "Membership after: $IsMemberAfter"
-        Write-Host "Original group RBAC assignments preserved: $RbacPreserved"
-
-        if ($IsMemberAfter) {
-
-            $Status = "FAILED"
-            $FailureReason = "The user remains a member of the specified group."
-
-        }
-        elseif (-not $RbacPreserved) {
-
-            $Status = "FAILED"
-            $FailureReason = "The original group RBAC assignment set was not preserved."
-
-        }
-        else {
-
-            $Status = "VERIFIED"
-
-        }
-    }
+if (-not $Apply) {
+    Write-Host "SAFE MODE: No removal will be authorized." -ForegroundColor Yellow
 }
-catch {
-
-    # A failed Azure query or incomplete verification must
-    # never be represented as successful offboarding.
-
-    if ($Status -ne "FAILED") {
-        $Status = "INDETERMINATE"
-    }
-
-    $FailureReason = $_.Exception.Message
-
-    Write-Error "Offboarding result: $Status. $FailureReason" -ErrorAction Continue
+else {
+    Write-Warning "APPLY MODE: A group membership removal may be attempted."
 }
 
 # --------------------------------------------------
-# 9. Write the final evidence report
+# 4. Execute the reusable workflow
 # --------------------------------------------------
 
-$Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+$Result = Invoke-OffboardingWorkflow `
+    -UserUpn $UserUpn `
+    -GroupName $GroupName `
+    -Scope $Scope `
+    -Apply:$Apply `
+    -AzCliInvoker $AzInvoker
+
+# --------------------------------------------------
+# 5. Extract structured evidence
+# --------------------------------------------------
+
+$Timestamp = $Result.Timestamp
+
+if ([string]::IsNullOrWhiteSpace([string]$Timestamp)) {
+    $Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+}
+
+$MemberIdsBefore = @($Result.MemberIdsBefore)
+$MemberIdsAfter  = @($Result.MemberIdsAfter)
+
+$RbacBefore = @($Result.RbacBefore)
+$RbacAfter  = @($Result.RbacAfter)
+
+
+# --------------------------------------------------
+# 6. Write membership snapshots
+# --------------------------------------------------
+
+ConvertTo-Json -InputObject @($MemberIdsBefore) -Depth 10 |
+    Out-File $BeforeGroupFile -Encoding utf8
+
+ConvertTo-Json -InputObject @($MemberIdsAfter) -Depth 10 |
+    Out-File $AfterGroupFile -Encoding utf8
+
+# --------------------------------------------------
+# 7. Write RBAC snapshots
+# --------------------------------------------------
+
+ConvertTo-Json -InputObject @($RbacBefore) -Depth 10 |
+    Out-File $BeforeRbacFile -Encoding utf8
+
+ConvertTo-Json -InputObject @($RbacAfter) -Depth 10 |
+    Out-File $AfterRbacFile -Encoding utf8
+
+# --------------------------------------------------
+# 8. Prepare report values
+# --------------------------------------------------
+
+if ($null -eq $Result.IsMemberAfter) {
+    $MembershipAfterText = "Not verified"
+}
+else {
+    $MembershipAfterText = [string]$Result.IsMemberAfter
+}
+
+if ($null -eq $Result.RbacPreserved) {
+    $RbacPreservedText = "Not evaluated"
+}
+else {
+    $RbacPreservedText = [string]$Result.RbacPreserved
+}
+
+$RbacVerifiedText = [string]$Result.RbacVerified
+
+if ([string]::IsNullOrWhiteSpace([string]$Result.FailureReason)) {
+    $FailureReasonText = "None reported"
+}
+else {
+    $FailureReasonText = $Result.FailureReason
+}
+
+if ([string]::IsNullOrWhiteSpace([string]$Result.WarningMessage)) {
+    $WarningText = "None"
+}
+else {
+    $WarningText = $Result.WarningMessage
+}
+
+if ([string]::IsNullOrWhiteSpace([string]$Result.RemovalCommandError)) {
+    $RemovalErrorText = "None"
+}
+else {
+    $RemovalErrorText = $Result.RemovalCommandError
+}
+
+# --------------------------------------------------
+# 9. Generate final Markdown evidence report
+# --------------------------------------------------
 
 $Report = @"
 # Verdant Pay IAM Offboarding Evidence
 
-## Target
+## 1. Target Information
 
-- User UPN: $UserUpn
-- User Object ID: $UserId
-- Group: $GroupName
-- Group Object ID: $GroupId
-- Azure scope: $Scope
+- User UPN: $($Result.UserUpn)
+- User Object ID: $($Result.UserId)
+- Group: $($Result.GroupName)
+- Group Object ID: $($Result.GroupId)
+- Azure scope: $($Result.Scope)
 
-## Execution
+## 2. Execution Details
 
-- Action: $ActionTaken
-- Apply switch supplied: $([bool]$Apply)
-- Membership before: $IsMemberBefore
-- Membership after: $IsMemberAfter
+- Execution timestamp: $Timestamp
+- Apply switch supplied: $($Result.ApplySupplied)
+- Action taken: $($Result.ActionTaken)
+- Final status: **$($Result.Status)**
 
-## RBAC Verification
+## 3. Membership Verification
 
-- Original assignment count: $($RbacBefore.Count)
-- Final assignment count: $($RbacAfter.Count)
-- Original assignments preserved: $RbacPreserved
+- Membership before: $($Result.IsMemberBefore)
+- Membership after: $MembershipAfterText
+- Members before snapshot: $([System.IO.Path]::GetFileName($BeforeGroupFile))
+- Members after snapshot: $([System.IO.Path]::GetFileName($AfterGroupFile))
 
-## Result
+## 4. RBAC Verification
 
-**$Status**
+- Original assignment count: $($Result.RbacBeforeCount)
+- Final assignment count: $($Result.RbacAfterCount)
+- RBAC verification performed: $RbacVerifiedText
+- Original assignments preserved: $RbacPreservedText
+- RBAC before snapshot: $([System.IO.Path]::GetFileName($BeforeRbacFile))
+- RBAC after snapshot: $([System.IO.Path]::GetFileName($AfterRbacFile))
 
-$FailureReason
+## 5. Errors and Warnings
 
-## Scope limitation
+- Removal command error: $RemovalErrorText
+- Warning: $WarningText
+- Failure reason: $FailureReasonText
 
-This verification covers membership in the specified group and the
-specified group's RBAC assignments at the supplied scope. It does
-not establish that all other possible access paths have been removed.
+## 6. Scope and Limitations
 
-## Timestamp
+This verification covers membership in the specified Microsoft Entra ID group and the specified group's Azure RBAC assignments at the supplied scope.
 
-$Timestamp
+It does not establish that all other possible access paths have been removed. Other groups, direct role assignments, application permissions, credentials, and external access mechanisms are outside this workflow's verification scope.
+
+A successful result confirms only the postconditions explicitly checked by this workflow.
+
+## 7. Evidence Files
+
+- Membership before: $BeforeGroupFile
+- Membership after: $AfterGroupFile
+- RBAC before: $BeforeRbacFile
+- RBAC after: $AfterRbacFile
+- Result report: $ResultFile
+
+## 8. Final Result
+
+**$($Result.Status)**
+
+Generated: $Timestamp
 "@
 
-$Report | Out-File $ResultFile -Encoding utf8
+$Report |
+    Out-File $ResultFile -Encoding utf8
+
+# --------------------------------------------------
+# 10. Display final result
+# --------------------------------------------------
 
 Write-Host ""
 Write-Host "========================================"
-Write-Host " OFFBOARDING RESULT: $Status"
+Write-Host " OFFBOARDING RESULT: $($Result.Status)"
 Write-Host "========================================"
 
-Write-Host "Result report: $ResultFile"
+Write-Host "Membership before: $($Result.IsMemberBefore)"
+Write-Host "Membership after: $MembershipAfterText"
+Write-Host "RBAC verified: $RbacVerifiedText"
+Write-Host "RBAC preserved: $RbacPreservedText"
 
-if ($Status -eq "FAILED" -or $Status -eq "INDETERMINATE") {
-    throw "Offboarding did not achieve verified success. Status: $Status"
+Write-Host ""
+Write-Host "Evidence generated:" -ForegroundColor Green
+Write-Host $BeforeGroupFile
+Write-Host $AfterGroupFile
+Write-Host $BeforeRbacFile
+Write-Host $AfterRbacFile
+Write-Host $ResultFile
+
+if ($Result.Status -eq "PREFLIGHT_ONLY") {
+    Write-Warning "Preflight completed. No membership removal was performed."
+}
+
+if ($Result.Status -eq "FAILED" -or $Result.Status -eq "INDETERMINATE") {
+    throw "Offboarding did not achieve verified success. Status: $($Result.Status)"
 }
