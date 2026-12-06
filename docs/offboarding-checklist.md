@@ -10,7 +10,15 @@ This checklist defines the steps to follow whenever an intern, employee, or cont
 
 
 
-The goal is to make sure that the person's Azure access is removed completely and that there is evidence showing that the removal was checked.
+The goal is to verify that the specified access-removal actions have been completed and that evidence has been recorded. All other access paths must be reviewed separately.
+
+## Automation Scope
+
+The current Verdant Pay PowerShell automation removes membership from one specified Microsoft Entra security group and verifies the resulting membership state and preservation of the group's observed Azure RBAC assignments.
+
+It does not remove direct user RBAC assignments, other group memberships, PIM access, or every possible source of effective access. These require separate review and authorised procedures.
+
+Do not treat a successful group-membership verification as proof that all Azure access has been revoked.
 
 
 
@@ -217,5 +225,4 @@ Mark the offboarding process as complete only after the access removal has been 
 
 
 Do not mark the process complete simply because the removal script was executed.
-
 

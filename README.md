@@ -244,7 +244,7 @@ Generate Evidence Report
      ▼
 Upload Evidence Artifact
 
-The PowerShell automation removes the user's membership from the specified Microsoft Entra security group while preserving the group's existing Azure RBAC assignment.
+The PowerShell automation targets membership in one specified Microsoft Entra security group. It captures the group's Azure RBAC assignments before and after the operation and verifies that the observed assignment set remains unchanged.
 
 This ensures that removing one user's access does not unintentionally remove the group's permissions for other members.
 
@@ -348,9 +348,9 @@ GitHub Workflow Dispatch
           ▼
  Upload Evidence Artifact
 
-The GitHub Actions workflow was successfully tested end-to-end.
+The GitHub Actions workflow was validated locally using Actionlint. Live GitHub Actions execution, Azure OIDC authentication, and production environment approval have not yet been independently verified.
 
-The successful workflow demonstrated:
+The intended workflow is designed to support the following operations, subject to GitHub environment configuration and successful Azure OIDC authentication:
 
 GitHub Actions authentication to Azure using OIDC.
 Successful execution of the PowerShell IAM automation.
@@ -456,17 +456,19 @@ Automated offboarding verification
 Git repository
 GitHub repository
 GitHub Actions offboarding workflow
-GitHub OIDC authentication to Azure
-Automated CI/CD-based IAM operation
+GitHub OIDC authentication configuration in workflow (live authentication not verified)
+GitHub Actions IAM workflow implementation (live execution not verified)
 Workflow validation and testing
-Automated evidence artifact generation
+Evidence artifact upload step implemented (live upload not verified)
 Final Result
 
-The project successfully demonstrates an end-to-end IAM governance and automation workflow.
+The project implements an IAM governance and automation workflow, with local PowerShell testing and workflow syntax validation.
 
-A user can be removed from an access group through an automated GitHub Actions workflow while the group's existing Azure RBAC assignment remains intact.
+The PowerShell automation has been tested locally using mocked Azure CLI responses. The GitHub Actions workflow is configured to invoke the automation using Azure OIDC federation, subject to the required GitHub environment and Azure identity configuration.
 
-The workflow verifies the change and generates evidence showing:
+The local tests verify the expected membership-removal and RBAC-preservation behaviour. Live GitHub Actions execution and Azure offboarding have not yet been verified.
+
+The intended workflow is designed to verify the change and generate evidence showing:
 
 BEFORE
 User is a member of the group
@@ -506,7 +508,7 @@ When a user needs to be offboarded, the automation removes the user from the rel
 
 This preserves access for authorized team members while removing access for the departing user.
 
-The GitHub Actions integration further demonstrates how IAM operations can be securely automated through CI/CD using federated identity and without storing long-lived Azure credentials.
+The GitHub Actions workflow is designed to automate IAM operations using GitHub OIDC federation without storing long-lived Azure credentials. Live authentication and execution still require validation.
 
 Future Improvements
 
@@ -522,3 +524,60 @@ Slack or Microsoft Teams notifications
 Centralized audit logging
 Automated compliance reporting
 Scheduled access-expiration workflows
+
+## Current Implementation, Safety and Testing
+
+### Offboarding implementation
+
+The current automation:
+
+1. Resolves the specified user and security group.
+2. Captures the initial group membership and group RBAC assignments.
+3. Defaults to dry-run mode unless the explicit Apply option is supplied.
+4. Attempts to remove the selected user from the selected group when authorised.
+5. Independently retrieves the post-operation membership and RBAC state.
+6. Compares the observed RBAC assignment sets.
+7. Generates an evidence report with the outcome.
+
+The workflow distinguishes between VERIFIED, VERIFICATION FAILED, INDETERMINATE, and DRY RUN - NOT APPLIED outcomes.
+
+### Security controls
+
+- Dry-run is the default execution mode.
+- Apply requires explicit authorisation.
+- Evidence filenames are validated.
+- The GitHub Actions workflow separates dry-run and apply jobs.
+- The apply job targets a GitHub environment named production.
+- Azure authentication is designed to use GitHub OIDC federation.
+- Required reviewers and Azure federated credentials must be configured separately before live production use.
+
+### Automated testing
+
+The local Pester test suite currently contains 22 tests:
+
+| Test suite | Tests |
+|---|---:|
+| Core | 9 |
+| Workflow | 6 |
+| Mocked integration | 7 |
+| Total | 22 |
+
+Latest local result: 22 passed, 0 failed.
+
+The integration tests use mocked Azure CLI responses. They do not represent live Azure integration testing.
+
+The GitHub Actions YAML was also validated locally with Actionlint. This does not establish that a GitHub-hosted workflow or Azure OIDC authentication has succeeded.
+
+### Scope and limitations
+
+The current automation removes one user's membership from one specified group. It does not:
+
+- Remove direct Azure RBAC assignments belonging to the user.
+- Remove the user from every other group.
+- Revoke access through other identity or application paths.
+- Manage Privileged Identity Management (PIM).
+- Prove that all effective Azure access has been revoked.
+
+The RBAC comparison verifies the observed group assignment set at the requested scope. It does not prove that the departing user has no other route to access.
+
+Live Azure integration and production execution require separate validation.
