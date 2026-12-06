@@ -114,11 +114,17 @@ Describe "Invoke-AzCli" {
 
         $script:MockAzScript = Join-Path $script:MockAzDirectory "az"
 
+        
         $MockScriptLines = @(
             '#!/bin/sh'
             'case "$1" in'
             '    success)'
             '        printf "mock-output\n"'
+            '        exit 0'
+            '        ;;'
+            '    warning)'
+            '        prinf '' {"id": "user-001"}\n'''
+            '        prinf "mock-warning\n" >&2'
             '        exit 0'
             '        ;;'
             '    failure)'
@@ -127,6 +133,7 @@ Describe "Invoke-AzCli" {
             '        ;;'
             'esac'
         )
+
 
         [System.IO.File]::WriteAllLines(
             $script:MockAzScript,
@@ -144,6 +151,13 @@ Describe "Invoke-AzCli" {
         $Result = Invoke-AzCli -Arguments @("success") -AzExecutable $script:MockAzScript
 
         $Result | Should -Be "mock-output"
+    }
+    It "keeps standard error out of success command output" {
+    $Result =  Invoke-AzCli  '
+        -Arguments @("warning") '
+        -AzExecutable $script:MockAzScript
+    $Result | Should -Be '{"id":"user-001}'
+    $Result | Should -Not -Match 'mock-warning'
     }
 
     It "Throws an error when Azure CLI returns a non-zero exit code" {
