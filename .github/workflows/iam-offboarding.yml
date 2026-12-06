@@ -1,4 +1,4 @@
-﻿
+name: Verdant Pay IAM Offboarding
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ on:
         type: string
 
       group_name:
-        description: "Microsoft Entra group"
+        description: "Microsoft Entra security group"
         required: true
         type: string
 
@@ -24,8 +24,8 @@ on:
         default: "github-offboarding"
         type: string
 
-      apply_changes:
-        description: "Approve actual group membership removal"
+      apply:
+        description: "Apply the removal (requires protected environment approval)"
         required: true
         default: false
         type: boolean
@@ -34,9 +34,14 @@ permissions:
   id-token: write
   contents: read
 
+concurrency:
+  group: verdant-pay-iam-offboarding
+  cancel-in-progress: false
+
 jobs:
-  offboard-user:
-    name: Offboard Azure User
+  dry-run:
+    name: Offboarding Dry Run
+    if: ${{ inputs.apply == false }}
     runs-on: ubuntu-latest
 
     steps:
@@ -53,52 +58,81 @@ jobs:
       - name: Verify Azure authentication
         shell: bash
         run: |
-          az account show \
-            --query "{Subscription:id,Tenant:tenantId}" \
-            -o table
-
-      - name: Verify Azure CLI
-        shell: bash
-        run: |
+          az account show --query "{Subscription:id,Tenant:tenantId}" -o table
           az version
 
-      - name: Run IAM offboarding
+      - name: Run offboarding dry-run
         shell: pwsh
         env:
           USER_UPN: ${{ inputs.user_upn }}
           GROUP_NAME: ${{ inputs.group_name }}
           AZURE_SCOPE: ${{ inputs.scope }}
           EVIDENCE_NAME: ${{ inputs.evidence_name }}
-          APPLY_CHANGES: ${{ inputs.apply_changes }}
         run: |
-          $arguments = @{
-            UserUpn     = $env:USER_UPN
-            GroupName   = $env:GROUP_NAME
-            Scope       = $env:AZURE_SCOPE
-            EvidenceName = $env:EVIDENCE_NAME
+          $parameters = @{
+              UserUpn = $env:USER_UPN
+              GroupName = $env:GROUP_NAME
+              Scope = $env:AZURE_SCOPE
+              EvidenceName = $env:EVIDENCE_NAME
+              ErrorAction = 'Stop'
           }
 
-          if ($env:APPLY_CHANGES -eq "true") {
-            $arguments.Apply = $true
-            Write-Host "Execution mode: APPLY"
-          }
-          else {
-            Write-Host "Execution mode: PREFLIGHT ONLY"
-          }
-
-          & ./scripts/offboard-user.ps1 @arguments
-
-      - name: Display offboarding result
-        shell: pwsh
-        env:
-          EVIDENCE_NAME: ${{ inputs.evidence_name }}
-        run: |
-          $report = Join-Path "./evidence" "$($env:EVIDENCE_NAME)-result.md"
-          Get-Content $report
+          ./scripts/offboard-user.ps1 @parameters
 
       - name: Upload IAM evidence
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.evidence_name }}-evidence
-          path: evidence/${{ inputs.evidence_name }}-*
-          if-no-files-found: error
+          name: ${{ inputs.evidence_name }}-dry-run-evidence
+          path: evidence/${{ inputs.evidence_name }}-result.md
+          if-no-files-found: warn
+
+  apply:
+    name: Apply Approved Offboarding
+    if: ${{ inputs.apply == true }}
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify Azure authentication
+        shell: bash
+        run: |
+          az account show --query "{Subscription:id,Tenant:tenantId}" -o table
+          az version
+
+      - name: Run approved offboarding
+        shell: pwsh
+        env:
+          USER_UPN: ${{ inputs.user_upn }}
+          GROUP_NAME: ${{ inputs.group_name }}
+          AZURE_SCOPE: ${{ inputs.scope }}
+          EVIDENCE_NAME: ${{ inputs.evidence_name }}
+        run: |
+          $parameters = @{
+              UserUpn = $env:USER_UPN
+              GroupName = $env:GROUP_NAME
+              Scope = $env:AZURE_SCOPE
+              EvidenceName = $env:EVIDENCE_NAME
+              Apply = $true
+              ErrorAction = 'Stop'
+          }
+
+          ./scripts/offboard-user.ps1 @parameters
+
+      - name: Upload IAM evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.evidence_name }}-apply-evidence
+          path: evidence/${{ inputs.evidence_name }}-result.md
+          if-no-files-found: warn

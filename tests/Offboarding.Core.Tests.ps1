@@ -1,162 +1,151 @@
-
 BeforeAll {
-    $ModulePath = Join-Path $PSScriptRoot "../scripts/Offboarding.Core.psm1"
-    Import-Module $ModulePath -Force -ErrorAction Stop
+    $modulePath = Join-Path $PSScriptRoot '../scripts/VerdantPay.Offboarding.Core.psm1'
+    Import-Module $modulePath -Force
 }
 
-Describe "Verdant Pay Offboarding Core Module" {
+Describe 'Verdant Pay Offboarding Core' {
 
-    Context "ConvertTo-IdArray" {
+    Context 'User resolution' {
 
-        It "Converts multiple IDs into an array" {
-            $result = @(ConvertTo-IdArray "user-001`nuser-002")
-
-            $result.Count | Should -Be 2
-            $result[0] | Should -Be "user-001"
-            $result[1] | Should -Be "user-002"
-        }
-
-        It "Removes empty lines and whitespace" {
-            $result = @(ConvertTo-IdArray "user-001`n`n user-002 `n")
-
-            $result.Count | Should -Be 2
-            $result[0] | Should -Be "user-001"
-            $result[1] | Should -Be "user-002"
-        }
-
-        It "Returns an empty array for empty output" {
-            $result = @(ConvertTo-IdArray "")
-
-            $result.Count | Should -Be 0
-        }
-    }
-
-    Context "Get-RbacAssignments" {
-
-        It "Parses valid RBAC JSON" {
-            $json = @'
-[
-    {
-        "PrincipalId": "group-001",
-        "RoleId": "role-001",
-        "Scope": "/subscriptions/test"
-    }
-]
-'@
-
-            $result = @(Get-RbacAssignments $json)
-
-            $result.Count | Should -Be 1
-            $result[0].PrincipalId | Should -Be "group-001"
-            $result[0].RoleId | Should -Be "role-001"
-            $result[0].Scope | Should -Be "/subscriptions/test"
-        }
-
-        It "Returns no assignments for an empty JSON array" {
-            $result = @(Get-RbacAssignments "[]")
-
-            $result.Count | Should -Be 0
-        }
-
-        It "Rejects malformed JSON" {
-            {
-                Get-RbacAssignments "{invalid-json}"
-            } | Should -Throw
-        }
-    }
-
-    Context "Get-RbacKeys" {
-
-        It "Creates a stable comparison key" {
-            $assignments = @(
-                [PSCustomObject]@{
-                    PrincipalId = "group-001"
-                    RoleId = "role-001"
-                    Scope = "/subscriptions/test"
+        It 'returns the user ID from Azure CLI output' {
+            InModuleScope VerdantPay.Offboarding.Core {
+                Mock Invoke-VerdantAzureCli {
+                    return 'user-123'
                 }
-            )
 
-            $result = @(Get-RbacKeys $assignments)
-
-            $result.Count | Should -Be 1
-            $result[0] | Should -Be "group-001|role-001|/subscriptions/test"
+                Get-VerdantUserId -UserUpn 'intern@example.test' |
+                    Should -Be 'user-123'
+            }
         }
 
-        It "Sorts assignment keys consistently" {
-            $assignments = @(
-                [PSCustomObject]@{
-                    PrincipalId = "group-002"
-                    RoleId = "role-002"
-                    Scope = "/subscriptions/test"
-                },
-                [PSCustomObject]@{
-                    PrincipalId = "group-001"
-                    RoleId = "role-001"
-                    Scope = "/subscriptions/test"
+        It 'rejects an empty user ID' {
+            InModuleScope VerdantPay.Offboarding.Core {
+                Mock Invoke-VerdantAzureCli {
+                    return ''
                 }
-            )
 
-            $result = @(Get-RbacKeys $assignments)
+                {
+                    Get-VerdantUserId -UserUpn 'missing@example.test'
+                } | Should -Throw '*User not found*'
+            }
+        }
 
-            $result.Count | Should -Be 2
-            $result[0] | Should -Be "group-001|role-001|/subscriptions/test"
-            $result[1] | Should -Be "group-002|role-002|/subscriptions/test"
+        It 'propagates Azure CLI failures' {
+            InModuleScope VerdantPay.Offboarding.Core {
+                Mock Invoke-VerdantAzureCli {
+                    throw 'Azure CLI command failed (exit code 1): Access denied'
+                }
+
+                {
+                    Get-VerdantUserId -UserUpn 'intern@example.test'
+                } | Should -Throw '*Azure CLI command failed*'
+            }
         }
     }
-}
 
-Describe "Invoke-AzCli" {
+    Context 'Group resolution' {
 
-    BeforeAll {
-        $script:MockAzDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "mock-az-$([guid]::NewGuid().ToString('N'))"
+        It 'returns the group ID' {
+            InModuleScope VerdantPay.Offboarding.Core {
+                Mock Invoke-VerdantAzureCli {
+                    return 'group-456'
+                }
 
-        New-Item -ItemType Directory -Path $script:MockAzDirectory -Force | Out-Null
-
-        $script:MockAzScript = Join-Path $script:MockAzDirectory "az"
-
-        $MockScriptLines = @(
-            '#!/bin/sh'
-            'case "$1" in'
-            '    success)'
-            '        printf "mock-output\n"'
-            '        exit 0'
-            '        ;;'
-            '    failure)'
-            '        printf "mock-error\n" >&2'
-            '        exit 7'
-            '        ;;'
-            'esac'
-        )
-
-        [System.IO.File]::WriteAllLines(
-            $script:MockAzScript,
-            [string[]]$MockScriptLines
-        )
-
-        & chmod +x $script:MockAzScript
+                Get-VerdantGroupId -GroupName 'DBAdmins' |
+                    Should -Be 'group-456'
+            }
+        }
     }
 
-    AfterAll {
-        Remove-Item -Path $script:MockAzDirectory -Recurse -Force -ErrorAction SilentlyContinue
+    Context 'Group membership retrieval' {
+
+        It 'returns the group member IDs' {
+            InModuleScope VerdantPay.Offboarding.Core {
+                Mock Invoke-VerdantAzureCli {
+                    return @('user-123', 'user-456')
+                }
+
+                $members = @(Get-VerdantGroupMembers -GroupId 'group-456')
+
+                $members.Count | Should -Be 2
+                $members | Should -Contain 'user-123'
+                $members | Should -Contain 'user-456'
+            }
+        }
     }
 
-    It "Returns output when Azure CLI succeeds" {
-        $Result = Invoke-AzCli -Arguments @("success") -AzExecutable $script:MockAzScript
+    Context 'RBAC retrieval' {
 
-        $Result | Should -Be "mock-output"
+        It 'parses role assignment JSON' {
+            InModuleScope VerdantPay.Offboarding.Core {
+                Mock Invoke-VerdantAzureCli {
+                    return '[{"principalId":"group-456","roleDefinitionName":"Reader","scope":"/subscriptions/test"}]'
+                }
+
+                $assignments = @(
+                    Get-VerdantGroupRoleAssignments `
+                        -GroupId 'group-456' `
+                        -Scope '/subscriptions/test'
+                )
+
+                $assignments.Count | Should -Be 1
+                $assignments[0].roleDefinitionName | Should -Be 'Reader'
+            }
+        }
+
+        It 'queries RBAC using the group object ID and complete scope flags' {
+            InModuleScope VerdantPay.Offboarding.Core {
+                $script:capturedAzureArguments = @()
+
+                Mock Invoke-VerdantAzureCli {
+                    param($Arguments)
+                    $script:capturedAzureArguments = @($Arguments)
+                    return '[]'
+                }
+
+                Get-VerdantGroupRoleAssignments `
+                    -GroupId 'group-456' `
+                    -Scope '/subscriptions/test' | Out-Null
+
+                $script:capturedAzureArguments | Should -Contain '--assignee-object-id'
+                $script:capturedAzureArguments | Should -Contain 'group-456'
+                $script:capturedAzureArguments | Should -Contain '--scope'
+                $script:capturedAzureArguments | Should -Contain '/subscriptions/test'
+                $script:capturedAzureArguments | Should -Contain '--all'
+                $script:capturedAzureArguments | Should -Contain '--include-inherited'
+
+                Remove-Variable capturedAzureArguments -Scope Script -ErrorAction SilentlyContinue
+            }
+        }
+        It 'rejects invalid RBAC JSON' {
+            InModuleScope VerdantPay.Offboarding.Core {
+                Mock Invoke-VerdantAzureCli {
+                    return '{invalid-json'
+                }
+
+                {
+                    Get-VerdantGroupRoleAssignments `
+                        -GroupId 'group-456' `
+                        -Scope '/subscriptions/test'
+                } | Should -Throw '*invalid RBAC JSON*'
+            }
+        }
     }
 
-    It "Throws an error when Azure CLI returns a non-zero exit code" {
-        {
-            Invoke-AzCli -Arguments @("failure") -AzExecutable $script:MockAzScript
-        } | Should -Throw "*Exit code: 7*"
-    }
+    Context 'Safe execution' {
 
-    It "Throws an error when the Azure CLI executable does not exist" {
-        $MissingExecutable = Join-Path $script:MockAzDirectory "missing-az"
+        It 'does not call Azure CLI without the Apply switch' {
+            InModuleScope VerdantPay.Offboarding.Core {
+                Mock Invoke-VerdantAzureCli {}
 
-        {
-            Invoke-AzCli -Arguments @("success") -AzExecutable $MissingExecutable
-        } | Should -Throw "*executable was not found*"
+                $result = Remove-VerdantGroupMember `
+                    -GroupId 'group-456' `
+                    -UserId 'user-123'
+
+                $result | Should -BeFalse
+
+                Should -Invoke Invoke-VerdantAzureCli -Times 0 -Exactly
+            }
+        }
     }
 }

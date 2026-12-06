@@ -1,5 +1,8 @@
 # Verdant Pay IAM Offboarding Evidence
 
+> **Evidence qualification:** This is historical mocked execution evidence from the previous workflow implementation. It is not evidence of a live Azure operation or a successful execution of the current implementation.
+
+
 ## 1. Target Information
 
 - User UPN: mock-user@example.invalid
@@ -47,11 +50,11 @@ A successful result confirms only the postconditions explicitly checked by this 
 
 ## 7. Evidence Files
 
-- Membership before: /Users/Tasker/verdant-pay-task/evidence/mock-e2e-20261205d-groups-before.json
-- Membership after: /Users/Tasker/verdant-pay-task/evidence/mock-e2e-20261205d-groups-after.json
-- RBAC before: /Users/Tasker/verdant-pay-task/evidence/mock-e2e-20261205d-rbac-before.json
-- RBAC after: /Users/Tasker/verdant-pay-task/evidence/mock-e2e-20261205d-rbac-after.json
-- Result report: /Users/Tasker/verdant-pay-task/evidence/mock-e2e-20261205d-result.md
+- Membership before: evidence/mock-e2e-20261205d-groups-before.json
+- Membership after: evidence/mock-e2e-20261205d-groups-after.json
+- RBAC before: evidence/mock-e2e-20261205d-rbac-before.json
+- RBAC after: evidence/mock-e2e-20261205d-rbac-after.json
+- Result report: evidence/mock-e2e-20261205d-result.md
 
 ## 8. Final Result
 

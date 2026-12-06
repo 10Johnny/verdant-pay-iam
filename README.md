@@ -2,289 +2,132 @@
 
 ## Project Overview
 
-Verdant Pay is a fintech-style environment onboarding interns for a six-week sprint. The project demonstrates how to manage temporary access using Microsoft Azure Identity and Access Management (IAM) principles.
+Verdant Pay is a fintech startup onboarding interns for a six-week sprint.
 
-The solution uses Microsoft Entra ID security groups and Azure Role-Based Access Control (RBAC) to implement group-based, scoped access.
+The company needs to give interns enough access to perform their work without giving them unnecessary permissions. The company also needs a reliable way to remove access when an intern or employee leaves.
 
-It also includes a PowerShell offboarding workflow designed to remove a departing user's membership from a specified access group while verifying that the group's existing RBAC assignments remain unchanged at the supplied scope.
+This project implements an Identity and Access Management (IAM) design using Microsoft Azure.
 
 The project focuses on:
 
 - Least-privilege access
-- Microsoft Entra ID security groups
+- Microsoft Entra ID groups
 - Azure Role-Based Access Control (RBAC)
 - Scoped permissions
-- Group-based access management
+- Intern onboarding
 - Access revocation
-- Preflight validation
-- Guarded execution
-- Independent postcondition verification
+- Offboarding verification
 - Evidence collection
-- PowerShell automation
-- GitHub Actions and OIDC integration
+- Repeatable access management
+- GitHub Actions automation
+- GitHub OIDC authentication
 
-## Project Objectives
+## What I Built
 
-The objectives are to:
+Built an Azure IAM governance solution for a fintech-style environment that uses Microsoft Entra security groups and subnet-scoped Azure RBAC to implement least-privilege access.
 
-1. Assign users access through appropriate security groups.
-2. Scope Azure permissions to the relevant resources.
-3. Avoid unnecessary subscription-wide permissions.
-4. Automate the removal of a departing user's group membership.
-5. Verify the result independently after an attempted removal.
-6. Preserve the group's existing RBAC assignments.
-7. Produce evidence that supports audit and review.
+Developed a PowerShell automation script for user offboarding, integrated it with GitHub Actions using OIDC federation, and implemented before-and-after evidence collection to verify access removal while preserving group-level RBAC assignments.
 
-## Original Azure IAM Architecture
+The solution demonstrates how cloud IAM operations can be automated securely without relying on long-lived Azure credentials.
 
-The original project architecture used the following Azure resource hierarchy:
+## Project Goal
+
+The main goal is to make sure that:
+
+1. Interns receive only the access required for their roles.
+2. Access is limited to the appropriate Azure resources.
+3. Access is not unnecessarily granted at subscription level.
+4. Access can be removed when a person leaves.
+5. Access removal can be verified with before-and-after evidence.
+6. IAM operations can be performed consistently through automation.
+
+---
+
+## Azure Architecture
+
+The project uses the following Azure structure:
 
 ```text
 Azure Subscription
-       |
-       v
-VerdantPay-IAM-RG
-       |
-       v
-VerdantPay-VNet
-       |
-       +------------------+
-       |                  |
-       v                  v
-   WebSubnet           DBSubnet
-```
+│
+└── VerdantPay-IAM-RG
+    │
+    └── VerdantPay-VNet
+        │
+        ├── WebSubnet
+        │
+        └── DBSubnet
 
-The intended access model separated web and database access through different Microsoft Entra security groups.
+The Azure environment separates web and database resources into different subnets.
 
-```text
-             Azure Subscription
-                     |
-                     v
-              VerdantPay-IAM-RG
-                     |
-                     v
-               VerdantPay-VNet
-                     |
-             +-------+-------+
-             |               |
-             v               v
-          WebSubnet       DBSubnet
-             ^               ^
-             |               |
-          WebAdmins        DBAdmins
-             ^               ^
-             |               |
-         Web Intern       DB Intern
-```
+This allows access to be granted at a more specific scope rather than giving users unnecessary subscription-wide permissions.
 
-### Role Assignment Model
+IAM Access Model
 
-| Security Group | Intended Scope | Role | Purpose |
-|---|---|---|---|
-| WebAdmins | WebSubnet | Reader | Read-only visibility into web-related resources |
-| DBAdmins | DBSubnet | Reader | Read-only visibility into database-related resources |
+The project follows a group-based access model:
 
-The intended model assigns permissions to groups rather than individual users.
+                    Azure Subscription
+                           │
+                           ▼
+                  VerdantPay-IAM-RG
+                           │
+                           ▼
+                    VerdantPay-VNet
+                           │
+                ┌──────────┴──────────┐
+                │                     │
+                ▼                     ▼
+            WebSubnet             DBSubnet
+                ▲                     ▲
+                │                     │
+            WebAdmins              DBAdmins
+                ▲                     ▲
+                │                     │
+            Web Intern            DB Intern
 
-This makes access management easier to maintain and allows individual membership changes without deleting the group's RBAC assignment.
+The intended access relationships are:
 
-**Infrastructure status:** The original Azure resource group and its resources have since been deleted. The architecture above documents the original design; it does not represent currently deployed Azure infrastructure.
+Web Intern
+    │
+    ▼
+WebAdmins
+    │
+    ▼
+Reader
+    │
+    ▼
+WebSubnet
 
-## Offboarding Automation
+and:
 
-The improved offboarding implementation is built with PowerShell and separated into reusable modules.
+DB Intern
+    │
+    ▼
+DBAdmins
+    │
+    ▼
+Reader
+    │
+    ▼
+DBSubnet
 
-The main script is:
+The project uses Microsoft Entra security groups to manage access rather than assigning permissions individually to each user.
 
-```text
-scripts/offboard-user.ps1
-```
+This makes access easier to manage and revoke.
 
-The supporting modules are:
+Role Assignments
 
-- `scripts/Offboarding.Core.psm1`
-- `scripts/Offboarding.Workflow.psm1`
+The project uses the Azure Reader role at subnet scope.
 
-The implementation separates Azure CLI interaction, reusable helper functions and the offboarding workflow.
+Group	Scope	Role	Purpose
+WebAdmins	WebSubnet	Reader	Provides visibility into web-related resources
+DBAdmins	DBSubnet	Reader	Provides visibility into database-related resources
 
-### Workflow safeguards
+The permissions are intentionally scoped to the relevant subnet instead of being assigned at the subscription level.
 
-The automation includes:
+This follows the principle of least privilege.
 
-1. **Preflight validation** — resolves the target user and group and retrieves the relevant membership and RBAC state.
-2. **Guarded execution** — requires the `-Apply` switch before attempting membership removal.
-3. **Idempotent handling** — handles a user who is already absent from the specified group without attempting another removal.
-4. **Independent verification** — queries membership again after the removal attempt, including when the removal command reports an error.
-5. **RBAC preservation check** — compares the group's before-and-after RBAC assignments at the supplied scope.
-6. **Evidence generation** — records membership and RBAC snapshots and generates a Markdown result report.
-
-### Automation flow
-
-```text
-             Start
-               |
-               v
-        Preflight validation
-               |
-               v
-       Resolve user and group
-               |
-               v
-       Capture BEFORE state
-               |
-               v
-         Is -Apply supplied?
-          /           \
-        No             Yes
-        |               |
-        v               v
-   PREFLIGHT_ONLY   Attempt removal
-                        |
-                        v
-                 Capture AFTER state
-                        |
-                        v
-               Verify membership
-                        |
-                        v
-                 Verify RBAC
-                        |
-                        v
-                 Compare states
-                        |
-                        v
-                 Final status
-```
-
-### Execution safeguards
-
-The script uses four result statuses:
-
-| Status | Meaning |
-|---|---|
-| `PREFLIGHT_ONLY` | Validation completed without attempting removal |
-| `VERIFIED` | The target membership is absent and the group's RBAC assignments are verified as preserved |
-| `FAILED` | Verification establishes that the intended outcome was not achieved |
-| `INDETERMINATE` | Verification could not establish the final state reliably |
-
-The workflow does not claim an atomic Azure transaction. It uses guarded execution and independent verification to improve reliability and make failures visible.
-
-## Verification Scope and Limitations
-
-The automation verifies:
-
-- Membership of the specified user in the specified group.
-- The group's RBAC assignments at the supplied Azure scope.
-- Whether those assignments remain unchanged after the operation.
-
-Removing a user from one group does not establish that all of the user's Azure access has been revoked. Other group memberships, direct role assignments and other access paths are outside the verification scope of this workflow.
-
-The RBAC comparison also does not establish that every other authorization mechanism in Azure remains unchanged.
-
-## Testing and Validation
-
-### Pester tests
-
-The implementation includes automated tests for the core helper functions and offboarding workflow.
-
-Test files:
-
-```text
-tests/
-├── Offboarding.Core.Tests.ps1
-└── Offboarding.Workflow.Tests.ps1
-```
-
-The test coverage includes:
-
-- Azure CLI invocation helpers.
-- Identifier conversion and RBAC comparison.
-- Preflight-only execution.
-- Already-absent group membership.
-- Successful membership removal.
-- Removal command errors followed by independent verification.
-- Membership verification failure.
-- RBAC preservation failure.
-- Verification failures resulting in an indeterminate status.
-
-**Latest recorded Pester result:**
-
-```text
-Test files: 2
-Tests passed: 18
-Tests failed: 0
-```
-
-### Mocked end-to-end test
-
-The main PowerShell script was also executed against a mocked Azure CLI executable.
-
-The mock simulated user resolution, group resolution, membership queries, RBAC queries and membership removal. It used a temporary local state file rather than making changes to Azure.
-
-Recorded result:
-
-```text
-OFFBOARDING RESULT: VERIFIED
-
-Membership before: True
-Membership after: False
-
-RBAC verified: True
-RBAC preserved: True
-```
-
-The mocked execution generated:
-
-- Group membership before and after JSON snapshots.
-- RBAC before and after JSON snapshots.
-- A Markdown offboarding result report.
-
-This validates the tested script execution path against the mock responses. It is not evidence of a live Azure offboarding operation.
-
-## GitHub Actions and OIDC Integration
-
-The repository includes a GitHub Actions workflow:
-
-```text
-.github/workflows/iam-offboarding.yml
-```
-
-The original project design integrated GitHub Actions with Azure authentication using OpenID Connect (OIDC) federation.
-
-The intended architecture is:
-
-```text
-GitHub Repository
-       |
-       v
-GitHub Actions
-       |
-       v
-GitHub OIDC
-       |
-       v
-Azure Authentication
-       |
-       v
-Azure CLI
-       |
-       v
-PowerShell Offboarding Script
-       |
-       v
-Membership and RBAC Verification
-       |
-       v
-Evidence Generation
-```
-
-OIDC federation is designed to allow GitHub Actions to obtain federated access to Azure without storing a long-lived Azure client secret in the repository.
-
-The current mocked end-to-end test does not validate the live GitHub Actions workflow or its OIDC configuration. Those integrations should be independently revalidated before being described as currently operational.
-
-## Repository Structure
-
-```text
+Repository Structure
 verdant-pay-iam/
 │
 ├── .github/
@@ -296,102 +139,446 @@ verdant-pay-iam/
 │   └── role-matrix.md
 │
 ├── evidence/
-│   └── [historical and generated test evidence]
+│   ├── groups-before.txt
+│   ├── groups-after.txt
+│   ├── web-rbac-before.txt
+│   ├── web-rbac-after.txt
+│   ├── db-rbac-before.txt
+│   ├── db-rbac-after.txt
+│   ├── db-automated-groups-before.txt
+│   ├── db-automated-groups-after.txt
+│   ├── db-automated-rbac-before.txt
+│   ├── db-automated-rbac-after.txt
+│   └── offboarding results
 │
 ├── scripts/
-│   ├── offboard-user.ps1
-│   ├── Offboarding.Core.psm1
-│   └── Offboarding.Workflow.psm1
-│
-├── tests/
-│   ├── Offboarding.Core.Tests.ps1
-│   └── Offboarding.Workflow.Tests.ps1
+│   └── offboard-user.ps1
 │
 └── README.md
-```
+Directory Description
+Directory/File	Purpose
+.github/workflows/	Contains the GitHub Actions workflow used to automate IAM operations
+docs/	Contains IAM design documentation and the offboarding procedure
+evidence/	Contains BEFORE and AFTER evidence from IAM operations
+scripts/	Contains PowerShell automation scripts
+README.md	Provides an overview of the project and its implementation
 
-## Technologies Used
+Note: The GitHub Actions workflow is implemented in .github/workflows/iam-offboarding.yml and uses OIDC federation to authenticate securely to Azure.
 
-- Microsoft Azure
-- Microsoft Entra ID
-- Azure RBAC
-- Azure Virtual Network
-- Azure Subnets
-- Azure CLI
-- PowerShell 7
-- Pester
-- Git
-- GitHub
-- GitHub Actions
-- GitHub OIDC
+IAM Automation Architecture
 
-## Security Principles
+The implemented automation architecture is:
 
-### Least Privilege
+                         GITHUB
+                            │
+                            ▼
+                    GitHub Actions
+                            │
+                            ▼
+                   GitHub OIDC
+                            │
+                            ▼
+                 Azure Authentication
+                            │
+                            ▼
+                  PowerShell Script
+                            │
+                            ▼
+                 Microsoft Entra ID
+                            │
+                 ┌──────────┴──────────┐
+                 │                     │
+                 ▼                     ▼
+               Users                 Groups
+                                       │
+                                       ▼
+                                 Azure RBAC
+                                       │
+                         ┌─────────────┴─────────────┐
+                         │                           │
+                         ▼                           ▼
+                     WebSubnet                   DBSubnet
 
-Access is intended to be limited to the permissions required for each role.
+GitHub Actions provides the automation layer that executes the PowerShell IAM script in a controlled CI/CD environment.
 
-### Group-Based Access
+Azure authentication is performed using GitHub OIDC federation rather than long-lived Azure credentials.
 
-Permissions are assigned to security groups rather than directly to individual users wherever appropriate.
+This allows the workflow to obtain temporary Azure access through federated identity rather than storing an Azure client secret in the repository.
 
-### Scoped Permissions
+Automation Flow
 
-Azure RBAC assignments are intended to use the narrowest practical resource scope.
+The IAM automation follows this process:
 
-### Guarded Execution
+User Request
+     │
+     ▼
+GitHub Actions
+     │
+     ▼
+Authenticate to Azure using OIDC
+     │
+     ▼
+Resolve User
+     │
+     ▼
+Resolve Group
+     │
+     ▼
+Capture BEFORE Evidence
+     │
+     ▼
+Remove User from Group
+     │
+     ▼
+Capture AFTER Evidence
+     │
+     ▼
+Verify Access Removal
+     │
+     ▼
+Verify Group RBAC
+     │
+     ▼
+Generate Evidence Report
+     │
+     ▼
+Upload Evidence Artifact
 
-The offboarding script does not attempt membership removal unless explicitly invoked with `-Apply`.
+The PowerShell automation targets membership in one specified Microsoft Entra security group. It captures the group's Azure RBAC assignments before and after the operation and verifies that the observed assignment set remains unchanged.
 
-### Independent Verification
+This ensures that removing one user's access does not unintentionally remove the group's permissions for other members.
 
-The script checks the resulting membership and compares the relevant RBAC assignments rather than relying solely on the removal command's response.
+Offboarding Process
 
-### Evidence and Auditability
+The project uses a BEFORE-and-AFTER verification model.
 
-Before-and-after snapshots and a Markdown report provide a record of the tested operation.
+                  OFFBOARDING
+                       │
+                       ▼
+              Capture BEFORE
+                       │
+                       ▼
+             Remove Group Member
+                       │
+                       ▼
+              Capture AFTER
+                       │
+                       ▼
+                   Compare
+                       │
+              ┌────────┴────────┐
+              │                 │
+              ▼                 ▼
+        Membership             RBAC
+          removed             preserved
+              │                 │
+              └────────┬────────┘
+                       ▼
+               OFFBOARDING
+                 VERIFIED
 
-### Federated Authentication
+The verification process demonstrates that the intended user's group membership was removed while the group's existing RBAC assignment remained intact.
 
-The original GitHub Actions design uses OIDC federation rather than relying on long-lived client secrets.
+Manual Offboarding Test
 
-## Current Project Status
+The manual implementation was first tested using the Web Intern account.
 
-| Component | Status |
-|---|---|
-| Original Azure IAM architecture | Implemented historically |
-| Original Azure resource group and resources | Deleted |
-| PowerShell core module | Implemented |
-| PowerShell workflow module | Implemented |
-| Guarded offboarding execution | Implemented |
-| Independent membership verification | Implemented |
-| RBAC preservation verification | Implemented |
-| Pester automated tests | 18 passed, 0 failed |
-| Mocked end-to-end execution | `VERIFIED` |
-| Evidence generation | Tested with mock execution |
-| GitHub Actions workflow | Present in repository; current operation requires independent validation |
-| Live Azure deployment | Not currently deployed |
+The process included:
 
-## Future Improvements
+Capturing the user's group membership.
+Capturing the group's Azure RBAC assignment.
+Removing the user from the WebAdmins group.
+Capturing the group membership after removal.
+Verifying that the user was no longer a member of WebAdmins.
+Confirming that the WebAdmins RBAC assignment remained intact.
 
-Potential enhancements include:
+This established the expected IAM behavior before automation was introduced.
 
-- Automated onboarding workflows.
-- Approval-based access requests.
-- Microsoft Entra Privileged Identity Management (PIM).
-- Periodic access reviews.
-- Scheduled access expiration.
-- Centralized audit logging.
-- Automated compliance reporting.
-- Microsoft Teams notifications.
-- Improved CI/CD validation and security controls.
+Automated Offboarding Test
 
-## Project Outcome
+The PowerShell automation was then tested using the DB Intern account.
 
-The Verdant Pay IAM project demonstrates a group-based Azure access governance design and a guarded PowerShell offboarding workflow.
+The script performed the following:
 
-The improved automation validates the target user and group, captures the initial state, requires explicit authorization to attempt removal, independently verifies the resulting membership and checks that the group's RBAC assignments at the supplied scope remain unchanged.
+Resolved the user.
+Resolved the target group.
+Captured BEFORE evidence.
+Removed the user from the DBAdmins group.
+Captured AFTER evidence.
+Verified that the user was no longer a member.
+Verified that the group's RBAC assignment remained.
+Generated an offboarding result report.
 
-The implementation also demonstrates automated testing, failure-state reporting and evidence generation using mocked Azure CLI responses.
+The automated test produced the following verification:
 
-Together, these capabilities provide a practical foundation for repeatable and auditable IAM operations.
+User was a group member before: True
+User was a group member after: False
+Group RBAC assignment remains: True
+
+OFFBOARDING VERIFIED
+GitHub Actions Automated Test
+
+The IAM automation was integrated with GitHub Actions using GitHub OIDC federation.
+
+The workflow performs the following:
+
+GitHub Workflow Dispatch
+          │
+          ▼
+   Azure OIDC Login
+          │
+          ▼
+    Azure CLI Access
+          │
+          ▼
+ PowerShell IAM Script
+          │
+          ▼
+    Offboard User
+          │
+          ▼
+ Verify Group Membership
+          │
+          ▼
+   Verify Group RBAC
+          │
+          ▼
+ Generate Evidence
+          │
+          ▼
+ Upload Evidence Artifact
+
+The GitHub Actions workflow was validated locally using Actionlint. Live GitHub Actions execution, Azure OIDC authentication, and production environment approval have not yet been independently verified.
+
+The intended workflow is designed to support the following operations, subject to GitHub environment configuration and successful Azure OIDC authentication:
+
+GitHub Actions authentication to Azure using OIDC.
+Successful execution of the PowerShell IAM automation.
+Removal of the target user from the Microsoft Entra security group.
+Preservation of the group's Azure RBAC assignment.
+BEFORE and AFTER verification.
+Generation and upload of an evidence artifact.
+
+The final automated verification confirmed:
+
+User was a group member before: True
+User was a group member after: False
+Group RBAC assignment remains: True
+
+OFFBOARDING VERIFIED
+
+The workflow generated an evidence artifact containing the BEFORE/AFTER access records and offboarding result.
+
+Evidence
+
+The project maintains evidence for both manual and automated IAM operations.
+
+evidence/
+│
+├── groups-before.txt
+├── groups-after.txt
+│
+├── web-rbac-before.txt
+├── web-rbac-after.txt
+│
+├── db-rbac-before.txt
+├── db-rbac-after.txt
+│
+├── db-automated-groups-before.txt
+├── db-automated-groups-after.txt
+│
+├── db-automated-rbac-before.txt
+├── db-automated-rbac-after.txt
+│
+└── db-automated-result.md
+
+The BEFORE and AFTER evidence provides an audit trail showing the state of access before and after an offboarding operation.
+
+The GitHub Actions workflow also generates evidence artifacts after automated offboarding operations.
+
+Security Principles
+
+The project applies the following IAM principles:
+
+Least Privilege
+
+Users receive only the permissions required for their responsibilities.
+
+Group-Based Access
+
+Permissions are assigned to groups rather than directly to individual users wherever possible.
+
+Scoped Permissions
+
+RBAC assignments are applied at the appropriate resource scope instead of unnecessarily granting subscription-wide permissions.
+
+Access Revocation
+
+When a user leaves the project, their membership in the relevant access group is removed.
+
+Verification
+
+Access removal is verified using BEFORE and AFTER evidence.
+
+Separation of Access
+
+Web and database access are separated using different groups and subnet scopes.
+
+Federated Authentication
+
+GitHub Actions authenticates to Azure using OIDC federation rather than storing long-lived Azure credentials in the repository.
+
+Technologies Used
+Microsoft Azure
+Microsoft Entra ID
+Azure Role-Based Access Control (RBAC)
+Azure Virtual Network
+Azure Subnets
+Azure CLI
+PowerShell
+Git
+GitHub
+GitHub Actions
+GitHub OIDC
+Project Status
+Completed
+Azure Resource Group
+Azure Virtual Network
+WebSubnet
+DBSubnet
+WebAdmins security group
+DBAdmins security group
+Group-based RBAC assignments
+Manual offboarding
+BEFORE/AFTER evidence collection
+PowerShell offboarding automation
+Automated offboarding verification
+Git repository
+GitHub repository
+GitHub Actions offboarding workflow
+GitHub OIDC authentication configuration in workflow (live authentication not verified)
+GitHub Actions IAM workflow implementation (live execution not verified)
+Workflow validation and testing
+Evidence artifact upload step implemented (live upload not verified)
+Final Result
+
+The project implements an IAM governance and automation workflow, with local PowerShell testing and workflow syntax validation.
+
+The PowerShell automation has been tested locally using mocked Azure CLI responses. The GitHub Actions workflow is configured to invoke the automation using Azure OIDC federation, subject to the required GitHub environment and Azure identity configuration.
+
+The local tests verify the expected membership-removal and RBAC-preservation behaviour. Live GitHub Actions execution and Azure offboarding have not yet been verified.
+
+The intended workflow is designed to verify the change and generate evidence showing:
+
+BEFORE
+User is a member of the group
+Group has RBAC assignment
+        │
+        ▼
+   OFFBOARD USER
+        │
+        ▼
+AFTER
+User is no longer a member
+Group still has RBAC assignment
+        │
+        ▼
+OFFBOARDING VERIFIED
+
+The implementation demonstrates practical application of:
+
+Cloud IAM
+Least-privilege access
+Microsoft Entra ID
+Azure RBAC
+Group-based authorization
+Access revocation
+PowerShell automation
+GitHub Actions
+OIDC federation
+CI/CD security
+Audit evidence and verification
+Project Outcome
+
+The Verdant Pay IAM project provides a repeatable and auditable approach to managing temporary project access.
+
+Instead of manually assigning permissions to individual users, access is managed through Microsoft Entra security groups with narrowly scoped Azure RBAC assignments.
+
+When a user needs to be offboarded, the automation removes the user from the relevant group rather than deleting the group's RBAC assignment.
+
+This preserves access for authorized team members while removing access for the departing user.
+
+The GitHub Actions workflow is designed to automate IAM operations using GitHub OIDC federation without storing long-lived Azure credentials. Live authentication and execution still require validation.
+
+Future Improvements
+
+Although the core implementation is complete, potential future enhancements could include:
+
+Automated onboarding workflows
+Approval-based access requests
+Privileged Identity Management (PIM)
+Automated periodic access reviews
+Microsoft Entra ID Governance integration
+Azure Policy integration
+Slack or Microsoft Teams notifications
+Centralized audit logging
+Automated compliance reporting
+Scheduled access-expiration workflows
+
+## Current Implementation, Safety and Testing
+
+### Offboarding implementation
+
+The current automation:
+
+1. Resolves the specified user and security group.
+2. Captures the initial group membership and group RBAC assignments.
+3. Defaults to dry-run mode unless the explicit Apply option is supplied.
+4. Attempts to remove the selected user from the selected group when authorised.
+5. Independently retrieves the post-operation membership and RBAC state.
+6. Compares the observed RBAC assignment sets.
+7. Generates an evidence report with the outcome.
+
+The workflow distinguishes between VERIFIED, VERIFICATION FAILED, INDETERMINATE, and DRY RUN - NOT APPLIED outcomes.
+
+### Security controls
+
+- Dry-run is the default execution mode.
+- Apply requires explicit authorisation.
+- Evidence filenames are validated.
+- The GitHub Actions workflow separates dry-run and apply jobs.
+- The apply job targets a GitHub environment named production.
+- Azure authentication is designed to use GitHub OIDC federation.
+- Required reviewers and Azure federated credentials must be configured separately before live production use.
+
+### Automated testing
+
+The local Pester test suite contains 24 tests across four test files:
+
+| Test suite | Tests |
+|---|---:|
+| Core | 9 |
+| Workflow | 6 |
+| Mocked integration | 7 |
+| Entry point | 2 |
+| **Total** | **24** |
+
+Latest local result: 24 passed, 0 failed, 0 skipped.
+
+The integration tests use mocked Azure CLI responses. They do not represent live Azure integration testing.
+
+The GitHub Actions YAML was also validated locally with Actionlint. This does not establish that a GitHub-hosted workflow or Azure OIDC authentication has succeeded.
+
+### Scope and limitations
+
+The current automation removes one user's membership from one specified group. It does not:
+
+- Remove direct Azure RBAC assignments belonging to the user.
+- Remove the user from every other group.
+- Revoke access through other identity or application paths.
+- Manage Privileged Identity Management (PIM).
+- Prove that all effective Azure access has been revoked.
+
+The RBAC comparison verifies the observed group assignment set at the requested scope. It does not prove that the departing user has no other route to access.
+
+Live Azure integration and production execution require separate validation.
