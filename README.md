@@ -553,16 +553,17 @@ The workflow distinguishes between VERIFIED, VERIFICATION FAILED, INDETERMINATE,
 
 ### Automated testing
 
-The local Pester test suite currently contains 22 tests:
+The local Pester test suite contains 24 tests across four test files:
 
 | Test suite | Tests |
 |---|---:|
 | Core | 9 |
 | Workflow | 6 |
 | Mocked integration | 7 |
-| Total | 22 |
+| Entry point | 2 |
+| **Total** | **24** |
 
-Latest local result: 22 passed, 0 failed.
+Latest local result: 24 passed, 0 failed, 0 skipped.
 
 The integration tests use mocked Azure CLI responses. They do not represent live Azure integration testing.
 

@@ -1,0 +1,7 @@
+[
+  {
+    "RoleId": "mock-role-123",
+    "PrincipalId": "b11993d4-e3a0-43a7-bc00-2d199758038f",
+    "Scope": "/subscriptions/mock-sub/resourceGroups/mock-rg"
+  }
+]
