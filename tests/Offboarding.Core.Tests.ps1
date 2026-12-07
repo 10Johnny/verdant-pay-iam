@@ -114,6 +114,7 @@ Describe "Invoke-AzCli" {
 
         $script:MockAzScript = Join-Path $script:MockAzDirectory "az"
 
+        
         $MockScriptLines = @(
             '#!/bin/sh'
             'case "$1" in'
@@ -121,12 +122,18 @@ Describe "Invoke-AzCli" {
             '        printf "mock-output\n"'
             '        exit 0'
             '        ;;'
+            '    warning)'
+'        printf ''{"id":"user-001"}\n'''
+'        printf "mock-warning\n" >&2'
+'        exit 0'
+'        ;;'
             '    failure)'
             '        printf "mock-error\n" >&2'
             '        exit 7'
             '        ;;'
             'esac'
         )
+
 
         [System.IO.File]::WriteAllLines(
             $script:MockAzScript,
@@ -145,12 +152,28 @@ Describe "Invoke-AzCli" {
 
         $Result | Should -Be "mock-output"
     }
+    It "Keeps standard error out of successful command output" {
+    $Result = Invoke-AzCli `
+        -Arguments @("warning") `
+        -AzExecutable $script:MockAzScript
 
-    It "Throws an error when Azure CLI returns a non-zero exit code" {
-        {
-            Invoke-AzCli -Arguments @("failure") -AzExecutable $script:MockAzScript
-        } | Should -Throw "*Exit code: 7*"
+    $Result | Should -Be '{"id":"user-001"}'
+    $Result | Should -Not -Match 'mock-warning'
+}
+
+    It "Preserves standard error diagnostics when Azure CLI fails" {
+    $ErrorMessage = ""
+
+    try {
+        Invoke-AzCli -Arguments @("failure") -AzExecutable $script:MockAzScript
     }
+    catch {
+        $ErrorMessage = $_.Exception.Message
+    }
+
+    $ErrorMessage | Should -Match "Exit code: 7"
+    $ErrorMessage | Should -Match "mock-error"
+}
 
     It "Throws an error when the Azure CLI executable does not exist" {
         $MissingExecutable = Join-Path $script:MockAzDirectory "missing-az"

@@ -22,7 +22,7 @@ function Invoke-AzCli {
     }
     else {
         $AzCommand = Get-Command az -CommandType Application -ErrorAction SilentlyContinue |
-    Select-Object -First 1
+            Select-Object -First 1
 
         if (-not $AzCommand) {
             throw "Azure CLI is not installed or cannot be found in PATH."
@@ -31,24 +31,53 @@ function Invoke-AzCli {
         $ExecutablePath = $AzCommand.Source
     }
 
-    $Output = @(& $ExecutablePath @Arguments 2>&1)
-    $ExitCode = $LASTEXITCODE
+    $StandardErrorPath = [System.IO.Path]::GetTempFileName()
 
-    $OutputText = ($Output | ForEach-Object {
-        $_.ToString()
-    }) -join [Environment]::NewLine
+    try {
+        $Output = @(& $ExecutablePath @Arguments 2> $StandardErrorPath)
+        $ExitCode = $LASTEXITCODE
 
-    if ($ExitCode -ne 0) {
-        throw @"
+    $StandardError = Get-Content -LiteralPath $StandardErrorPath -Raw -ErrorAction SilentlyContinue
+
+        $OutputText = ($Output | ForEach-Object {
+            $_.ToString()
+        }) -join [Environment]::NewLine
+
+        if ($ExitCode -ne 0) {
+            $Details = @()
+
+            if (-not [string]::IsNullOrWhiteSpace($OutputText)) {
+                $Details += $OutputText.Trim()
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($StandardError)) {
+                $Details += $StandardError.Trim()
+            }
+
+            $DiagnosticText = $Details -join [Environment]::NewLine
+
+            if ([string]::IsNullOrWhiteSpace($DiagnosticText)) {
+                $DiagnosticText = "Azure CLI returned no diagnostic output."
+            }
+
+            throw @"
 Azure CLI command failed.
 Command: az $($Arguments -join ' ')
 Exit code: $ExitCode
 Output:
-$OutputText
+$DiagnosticText
 "@
-    }
+        }
 
-    return $OutputText
+        if (-not [string]::IsNullOrWhiteSpace($StandardError)) {
+            Write-Verbose "Azure CLI standard error: $($StandardError.Trim())"
+        }
+
+        return $OutputText
+    }
+    finally {
+        Remove-Item -LiteralPath $StandardErrorPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # 2. Convert Azure CLI TSV output into an ID array
